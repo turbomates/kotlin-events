@@ -24,18 +24,23 @@ class OutboxInterceptor(internal val outbox: Outbox) : GlobalStatementIntercepto
         if (transaction is JdbcTransaction && transaction.outerTransaction != null) {
             outbox.batchEventsInsert(raised)
         } else {
-            outbox.write(transaction.deferring?.drain().orEmpty() + raised, history = raised)
+            val deferred = if (transaction is JdbcTransaction && transaction.hasDeferred) {
+                (transaction.connection as? OutboxConnection<*>)?.drain().orEmpty()
+            } else {
+                emptyList()
+            }
+            outbox.write(deferred + raised, history = raised)
         }
     }
 }
 
-/** The connection of an outermost transaction, once it deferred an event: asking for it opens one. */
-internal var Transaction.deferring: OutboxConnection<*>?
-    get() = getUserData(DEFERRING)
+/** Whether the connection of an outermost transaction holds deferred events: asking for `connection` opens one. */
+internal var Transaction.hasDeferred: Boolean
+    get() = getUserData(HAS_DEFERRED) ?: false
     set(value) {
-        if (value != null) putUserData(DEFERRING, value)
+        if (value) putUserData(HAS_DEFERRED, true)
     }
 
-private val DEFERRING = Key<OutboxConnection<*>>()
+private val HAS_DEFERRED = Key<Boolean>()
 
 val Transaction.events: EventStore by transactionScope { getOrCreate(Key()) { EventStore() } }
