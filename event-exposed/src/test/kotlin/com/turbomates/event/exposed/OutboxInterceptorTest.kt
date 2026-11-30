@@ -314,6 +314,42 @@ class OutboxInterceptorTest {
     }
 
     @Test
+    fun `committing the outer transaction clears savepoints left by a silent nested one`() {
+        createTable()
+        val event = TestEvent()
+        transaction(database) {
+            transaction(database) { assertEquals(emptyList(), stored()) }
+            commit()
+            outbox.batchEventsInsert(listOf(byHand(event)))
+            assertEquals(listOf(event.eventId), stored())
+        }
+        assertEquals(listOf(event.eventId), transaction(database) { stored() })
+    }
+
+    @Test
+    fun `committing the connection directly fails instead of losing deferred events`() {
+        createTable()
+        transaction(database) { exec("CREATE TABLE committed_data (id int)") }
+        assertFailsWith<IllegalStateException> {
+            transaction(database) {
+                transaction(database) {
+                    exec("INSERT INTO committed_data VALUES (1)")
+                    events.addEvent(TestEvent())
+                }
+                connection.commit()
+            }
+        }
+        val rows = transaction(database) {
+            exec("SELECT count(*) FROM committed_data") { rs ->
+                rs.next()
+                rs.getInt(1)
+            }
+        }
+        assertEquals(0, rows)
+        assertEquals(emptyList(), transaction(database) { stored() })
+    }
+
+    @Test
     fun `events written by hand in a nested transaction are gone with it`() {
         createTable()
         val sibling = TestEvent()

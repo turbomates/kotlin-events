@@ -5,12 +5,16 @@ import java.lang.reflect.Proxy
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlinx.serialization.Serializable
 import org.jetbrains.exposed.v1.core.statements.api.ExposedSavepoint
 import org.jetbrains.exposed.v1.jdbc.statements.api.ExposedConnection
 
 class OutboxConnectionTest {
     private var duringRollback: () -> Unit = {}
+    private var isCommitted = false
+    private var isAutoCommit = false
     private val connection = OutboxConnection(databaseConnection())
 
     @Test
@@ -54,6 +58,51 @@ class OutboxConnectionTest {
         assertEquals(listOf(event), connection.drain())
     }
 
+    @Test
+    fun `a commit forgets the savepoints`() {
+        connection.setSavepoint("savepoint")
+
+        connection.commit()
+
+        val event = PublicEvent(TestEvent())
+        assertEquals(listOf(event), connection.defer(listOf(event)))
+    }
+
+    @Test
+    fun `a commit with deferred events fails before committing the connection`() {
+        val event = PublicEvent(TestEvent())
+        connection.setSavepoint("savepoint")
+        connection.defer(listOf(event))
+
+        assertFailsWith<IllegalStateException> { connection.commit() }
+
+        assertFalse(isCommitted)
+        assertEquals(listOf(event), connection.drain())
+    }
+
+    @Test
+    fun `turning auto-commit on with deferred events fails before changing the connection`() {
+        val event = PublicEvent(TestEvent())
+        connection.setSavepoint("savepoint")
+        connection.defer(listOf(event))
+
+        assertFailsWith<IllegalStateException> { connection.autoCommit = true }
+
+        assertFalse(isAutoCommit)
+        assertEquals(listOf(event), connection.drain())
+    }
+
+    @Test
+    fun `closing the connection forgets the events and the savepoints`() {
+        connection.setSavepoint("savepoint")
+        connection.defer(listOf(PublicEvent(TestEvent())))
+
+        connection.close()
+
+        val event = PublicEvent(TestEvent())
+        assertEquals(listOf(event), connection.defer(listOf(event)))
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun databaseConnection() = Proxy.newProxyInstance(
         javaClass.classLoader,
@@ -62,6 +111,10 @@ class OutboxConnectionTest {
         when (method.name) {
             "setSavepoint" -> object : ExposedSavepoint(arguments.single() as String) {}
             "rollback" -> if (arguments == null) Unit else duringRollback()
+            "commit" -> isCommitted = true
+            "setAutoCommit" -> isAutoCommit = arguments.single() as Boolean
+            "getAutoCommit" -> isAutoCommit
+            "close" -> Unit
             else -> error("${method.name} is not expected")
         }
     } as ExposedConnection<Any>

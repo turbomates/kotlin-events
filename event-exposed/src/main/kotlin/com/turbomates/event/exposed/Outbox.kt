@@ -238,8 +238,11 @@ class Outbox(
         if (JdbcTransaction.globalInterceptors.none { it is OutboxInterceptor && it.outbox === this }) return raised
         val transaction = TransactionManager.current()
         val connection = transaction.connection as? OutboxConnection<*> ?: return raised
-        generateSequence(transaction) { it.outerTransaction }.last().deferring = connection
-        return connection.defer(raised)
+        return connection.defer(raised).also { writtenNow ->
+            if (writtenNow.isEmpty()) {
+                generateSequence(transaction) { it.outerTransaction }.last().hasDeferred = true
+            }
+        }
     }
 
     internal fun write(events: List<PublicEvent>, history: List<PublicEvent>) {

@@ -44,6 +44,16 @@ internal class OutboxConnection<T : Any>(
     private val deferred = mutableListOf<PublicEvent>()
     private val savepoints = mutableListOf<Savepoint>()
 
+    @get:Synchronized
+    override var autoCommit: Boolean
+        get() = delegate.autoCommit
+        @Synchronized
+        set(value) {
+            if (value) checkNothingDeferred()
+            delegate.autoCommit = value
+            if (value) savepoints.clear()
+        }
+
     /**
      * Takes [raised] in. They are deferred while a savepoint is set: the events deferred before it would be
      * discarded by a rollback to it if they were written now.
@@ -61,9 +71,25 @@ internal class OutboxConnection<T : Any>(
     fun drain(): List<PublicEvent> = deferred.toList().also { forget() }
 
     @Synchronized
+    override fun commit() {
+        checkNothingDeferred()
+        delegate.commit()
+        savepoints.clear()
+    }
+
+    @Synchronized
     override fun rollback() {
         delegate.rollback()
         forget()
+    }
+
+    @Synchronized
+    override fun close() {
+        try {
+            delegate.close()
+        } finally {
+            forget()
+        }
     }
 
     @Synchronized
@@ -83,6 +109,12 @@ internal class OutboxConnection<T : Any>(
         val index = latest(savepoint) ?: return
         savepoints.subList(index + 1, savepoints.size).clear()
         deferred.subList(savepoints[index].deferred, deferred.size).clear()
+    }
+
+    private fun checkNothingDeferred() {
+        check(deferred.isEmpty()) {
+            "Deferred outbox events would be lost: commit the transaction, not its connection"
+        }
     }
 
     private fun latest(savepoint: ExposedSavepoint): Int? =
